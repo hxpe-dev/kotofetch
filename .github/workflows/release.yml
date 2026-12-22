@@ -112,7 +112,13 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v3
         with:
-          files: artifacts/**/*
+          # Bare Linux/macOS binaries are left out: both are named "kotofetch"
+          files: |
+            artifacts/**/*.tar.gz
+            artifacts/**/*.zip
+            artifacts/**/*.deb
+            artifacts/**/*.rpm
+            artifacts/**/kotofetch.exe
           body_path: release_notes.md
           overwrite_files: true
         env:
