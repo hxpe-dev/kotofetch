@@ -74,7 +74,7 @@ impl AnkiClient {
             if multi {
                 print!(
                     "\r  Fetching notes {}/{}...",
-                    (i + 1) * chunk.len(),
+                    (i * 500 + chunk.len()),
                     ids.len()
                 );
                 io::stdout().flush().ok();
@@ -140,7 +140,7 @@ fn convert_html_ruby(s: &str) -> String {
     // <ruby>base<rt>reading</rt></ruby> or <ruby><rb>base</rb><rt>reading</rt></ruby>
     // -> base(reading)
     let mut result = String::new();
-    let lower = s.to_lowercase();
+    let lower = s.to_ascii_lowercase(); // ASCII-only: keeps byte offsets aligned with `s`
     let mut pos = 0;
 
     while pos < s.len() {
@@ -179,17 +179,17 @@ fn convert_html_ruby(s: &str) -> String {
 }
 
 fn extract_ruby_content(inner: &str) -> String {
-    let lower = inner.to_lowercase();
+    let lower = inner.to_ascii_lowercase(); // same byte offsets as `inner`
 
     let base = if let (Some(s), Some(e)) = (lower.find("<rb>"), lower.find("</rb>")) {
-        &inner[s + 4..e]
+        inner.get(s + 4..e).unwrap_or("")
     } else {
         let rt_pos = lower.find("<rt>").unwrap_or(inner.len());
         &inner[..rt_pos]
     };
 
     let reading = if let (Some(s), Some(e)) = (lower.find("<rt>"), lower.find("</rt>")) {
-        &inner[s + 4..e]
+        inner.get(s + 4..e).unwrap_or("")
     } else {
         ""
     };
@@ -231,20 +231,29 @@ fn strip_tags_to_newlines(s: &str) -> String {
 }
 
 fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // &amp; goes last, otherwise "&amp;lt;" would be decoded twice
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&apos;", "'")
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+// Shared decks are untrusted: drop control characters so they can neither send
+// escape sequences to the terminal nor produce invalid TOML.
+fn strip_control_chars(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
 }
 
 pub fn clean_field(raw: &str) -> String {
     let s = remove_sound_markers(raw);
     let s = convert_html_ruby(&s);
     let s = strip_tags_to_newlines(&s);
-    let s = decode_html_entities(&s);
+    let s = strip_control_chars(&decode_html_entities(&s));
     // Collapse runs of 3+ newlines to 2
     let mut s = s;
     while s.contains("\n\n\n") {
@@ -580,10 +589,10 @@ fn convert_note(note: &AnkiNote, mapping: &FieldMapping) -> Option<ImportedQuote
 // -- TOML output
 
 fn toml_escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
+    strip_control_chars(s)
+        .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
-        .replace('\r', "")
         .replace('\t', "\\t")
 }
 
@@ -609,13 +618,22 @@ fn write_quotes_toml(path: &PathBuf, quotes: &[ImportedQuote]) -> std::io::Resul
 // -- Deck selection
 
 fn sanitize_deck_name(name: &str) -> String {
+    let ascii = dash_separated(name, |c| c.is_ascii_alphanumeric());
+    if !ascii.is_empty() {
+        return ascii;
+    }
+    // Fully non-ASCII names (e.g. Japanese) would otherwise all end up as ".toml"
+    let unicode = dash_separated(name, |c| c.is_alphanumeric());
+    if unicode.is_empty() {
+        "deck".to_string()
+    } else {
+        unicode
+    }
+}
+
+fn dash_separated(name: &str, keep: fn(char) -> bool) -> String {
     name.chars()
-        .map(|c| match c {
-            'a'..='z' | '0'..='9' => c,
-            'A'..='Z' => c.to_ascii_lowercase(),
-            ' ' | ':' | '_' => '-',
-            _ => '-',
-        })
+        .map(|c| if keep(c) { c.to_ascii_lowercase() } else { '-' })
         .collect::<String>()
         // collapse multiple dashes
         .split('-')
@@ -745,4 +763,53 @@ pub fn run_init(args: &AnkiArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Commands, InitSource};
+    use crate::quotes::QuotesFile;
+    use clap::Parser;
+
+    #[test]
+    fn default_url_is_valid() {
+        let cli = Cli::parse_from(["kotofetch", "init", "anki"]);
+        let Some(Commands::Init {
+            source: InitSource::Anki(args),
+        }) = cli.command
+        else {
+            panic!("expected init anki");
+        };
+        assert_eq!(args.url, "http://localhost:8765");
+    }
+
+    #[test]
+    fn ruby_survives_length_changing_lowercase_and_malformed_tags() {
+        // 'İ' grows when lowercased
+        assert_eq!(clean_field("İİ<ruby>漢<rt>かん</rt></ruby>"), "İİ漢(かん)");
+        assert_eq!(clean_field("<ruby>漢</rt><rt></ruby>"), "漢");
+    }
+
+    #[test]
+    fn entities_are_decoded_once() {
+        assert_eq!(clean_field("&amp;lt; &lt;"), "&lt; <");
+    }
+
+    #[test]
+    fn control_chars_are_dropped_and_toml_stays_valid() {
+        let toml = format!(
+            "[[quote]]\njapanese = \"{}\"\n",
+            toml_escape("a\u{1b}[2J\"\\\n\tb\r")
+        );
+        let parsed: QuotesFile = toml::from_str(&toml).unwrap();
+        assert_eq!(parsed.quotes[0].japanese, "a[2J\"\\\n\tb");
+    }
+
+    #[test]
+    fn deck_file_names() {
+        assert_eq!(sanitize_deck_name("Core 2k::Step_1"), "core-2k-step-1");
+        assert_eq!(sanitize_deck_name("日本語::単語"), "日本語-単語");
+        assert_eq!(sanitize_deck_name("::"), "deck");
+    }
 }

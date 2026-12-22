@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.24
+
+### Changed
+- Updated dependencies, including security fixes
+- Smaller and slightly faster release binary
+- Dynamic mode only redraws when the terminal is resized
+
+### Fixed
+- `kotofetch init anki` failing with the default AnkiConnect URL
+- Anki decks with fully Japanese names overwriting each other
+- Anki import issues with control characters, HTML entities and ruby markup
+- Crashes with an out-of-range `--index`, invalid hex colors, and closed pipes (e.g. `kotofetch | head`)
+- Missing help text for the animation options
+- Missing version in the Windows release file name
+
+
 ## v0.2.23
 
 ### Fixed

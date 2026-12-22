@@ -80,11 +80,11 @@ pub struct Cli {
     #[arg(long, value_enum)]
     pub furigana_position: Option<FuriganaPosition>,
 
-    // Animation type for the initial reveal
+    /// Animation type for the initial reveal
     #[arg(long, value_enum)]
     pub animation: Option<AnimationType>,
 
-    // Total animation duration in milliseconds
+    /// Total animation duration in milliseconds
     #[arg(long)]
     pub animation_duration_ms: Option<u64>,
 }
@@ -112,7 +112,7 @@ pub enum InitSource {
 #[derive(Args, Debug)]
 pub struct AnkiArgs {
     /// AnkiConnect URL
-    #[arg(long, default_value = "http:///localhost:8765")]
+    #[arg(long, default_value = "http://localhost:8765")]
     pub url: String,
 
     /// Deck name(s) to import (repeatable; skips interactive deck picker)

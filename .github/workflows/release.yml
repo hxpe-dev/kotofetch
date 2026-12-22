@@ -5,6 +5,9 @@ on:
     tags:
       - "v*"   # Runs when you push a version tag like v0.2.9
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build and Package Binaries
@@ -21,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -72,7 +75,7 @@ jobs:
         shell: pwsh
         run: |
           $BIN_NAME = "kotofetch"
-          $VERSION = "${env:GITHUB_REF -replace '^refs/tags/',''}"
+          $VERSION = $env:GITHUB_REF -replace '^refs/tags/',''
           $TARGET = "${{ matrix.target }}"
           $OUT_DIR = "release/$TARGET"
           New-Item -ItemType Directory -Force -Path $OUT_DIR | Out-Null
@@ -82,7 +85,7 @@ jobs:
           Compress-Archive -Path "release/$TARGET" -DestinationPath "release/${BIN_NAME}-${VERSION}-${TARGET}.zip"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: kotofetch-${{ matrix.target }}
           path: release/*
@@ -90,9 +93,11 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Extract release notes
         run: |
@@ -100,12 +105,12 @@ jobs:
           awk "/^## ${TAG}$/{found=1; next} found && /^## /{exit} found{print}" CHANGELOG.md > release_notes.md
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: Publish Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
           body_path: release_notes.md

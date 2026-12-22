@@ -13,10 +13,36 @@ use std::{
     io::{self, Write},
     thread,
 };
-use term_size;
+use terminal_size::terminal_size;
 use textwrap::wrap;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
+
+// Write to stdout, exiting quietly if the reader is gone (e.g. `kotofetch | head -1`).
+// The std macros panic in that case, so they are shadowed below for this module.
+fn write_stdout(args: std::fmt::Arguments) {
+    if let Err(e) = io::stdout().write_fmt(args) {
+        std::process::exit(if e.kind() == io::ErrorKind::BrokenPipe {
+            0
+        } else {
+            1
+        });
+    }
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => { write_stdout(format_args!($($arg)*)) };
+}
+
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+
+// Terminal size as (columns, rows)
+fn term_dimensions() -> Option<(usize, usize)> {
+    terminal_size().map(|(w, h)| (w.0 as usize, h.0 as usize))
+}
 
 fn simulate_font_size(s: &str, size: &str) -> String {
     match size {
@@ -201,7 +227,7 @@ fn color_from_hex(s: &str) -> Style {
 
     // Hex color (#RRGGBB) -> map to nearest 256-color
     if let Some(stripped) = lower.strip_prefix('#') {
-        if stripped.len() == 6 {
+        if stripped.len() == 6 && stripped.is_ascii() {
             if let (Ok(r), Ok(g), Ok(b)) = (
                 u8::from_str_radix(&stripped[0..2], 16),
                 u8::from_str_radix(&stripped[2..4], 16),
@@ -226,7 +252,7 @@ fn pad_to_center(line: &str, box_width: usize, centered: bool) -> String {
     if !centered {
         return line.to_string();
     }
-    if let Some((term_width, _)) = term_size::dimensions() {
+    if let Some((term_width, _)) = term_dimensions() {
         if term_width > box_width {
             let pad = (term_width - box_width) / 2;
             return format!("{}{}", " ".repeat(pad), line);
@@ -357,7 +383,7 @@ fn print_boxed(
     let mut inner_width = if width > 0 { width } else { max_width };
 
     // Clamp inner width to terminal width minus borders/padding
-    if let Some((term_width, _)) = term_size::dimensions() {
+    if let Some((term_width, _)) = term_dimensions() {
         let available =
             term_width.saturating_sub(horizontal_padding * 2 + if border { 2 } else { 0 });
         inner_width = inner_width.min(available);
@@ -981,11 +1007,15 @@ pub fn render(runtime: &RuntimeConfig, cli: &crate::cli::Cli) {
 
     // pick quote
     let quote = if let Some(i) = cli.index {
-        pool.get(i).cloned()
+        pool.get(i).cloned().unwrap_or_else(|| {
+            eprintln!("Error: --index {i} is out of range (0-{})", pool.len() - 1);
+            std::process::exit(1);
+        })
     } else {
-        pool.choose(&mut rng).cloned()
-    }
-    .unwrap();
+        pool.choose(&mut rng)
+            .cloned()
+            .expect("quote pool is never empty")
+    };
 
     // render
     let translation_style = color_from_hex(&runtime.translation_color);
@@ -1054,15 +1084,15 @@ pub fn render(runtime: &RuntimeConfig, cli: &crate::cli::Cli) {
 
         // Hide cursor
         print!("\x1B[?25l");
-        io::stdout().flush().unwrap();
+        let _ = io::stdout().flush();
 
-        let mut last_size = term_size::dimensions();
+        let mut last_size = term_dimensions();
         let mut first_iter = true;
 
         while running.load(Ordering::SeqCst) {
             clear_screen();
 
-            let (_, term_h) = term_size::dimensions().unwrap_or((80, 24));
+            let (_, term_h) = term_dimensions().unwrap_or((80, 24));
 
             let mut vertical = 0;
             let mut horizontal = 0;
@@ -1118,7 +1148,7 @@ pub fn render(runtime: &RuntimeConfig, cli: &crate::cli::Cli) {
                 );
                 // CursorGuard inside play_animation restores the cursor on drop, re-hide for dynamic mode
                 print!("\x1B[?25l");
-                io::stdout().flush().unwrap();
+                let _ = io::stdout().flush();
             } else {
                 // Render centered block
                 let _ = print_boxed(
@@ -1142,21 +1172,23 @@ pub fn render(runtime: &RuntimeConfig, cli: &crate::cli::Cli) {
             }
 
             first_iter = false;
-            io::stdout().flush().unwrap();
+            let _ = io::stdout().flush();
 
-            // Sleep before checking for resize or exit
-            thread::sleep(Duration::from_millis(200));
+            // Only redraw once the terminal is resized
+            while running.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(200));
 
-            let current_size = term_size::dimensions();
-            if current_size != last_size {
-                last_size = current_size;
-                clear_screen(); // redraw on resize
+                let current_size = term_dimensions();
+                if current_size != last_size {
+                    last_size = current_size;
+                    break;
+                }
             }
         }
 
         // Show cursor again before exiting
         print!("\x1B[?25h");
-        io::stdout().flush().unwrap();
+        let _ = io::stdout().flush();
 
         clear_screen(); // clean terminal on exit
     } else if animated {
